@@ -13,6 +13,20 @@ function getSessionBasePath(customPath?: string): string {
   return path.join(os.homedir(), '.codex', 'sessions');
 }
 
+function getSessionSearchRoots(sessionPath: string, hasCustomPath: boolean): string[] {
+  const roots = [sessionPath];
+  const codexDir = path.dirname(sessionPath);
+  const shouldIncludeArchived =
+    !hasCustomPath ||
+    (path.basename(sessionPath) === 'sessions' && path.basename(codexDir) === '.codex');
+
+  if (shouldIncludeArchived) {
+    roots.push(path.join(codexDir, 'archived_sessions'));
+  }
+
+  return [...new Set(roots)];
+}
+
 function calculateResetTime(recordTimestamp: Date, rateLimit: RateLimit): { resetTime: Date; isOutdated: boolean; secondsUntilReset: number } {
   const currentTime = new Date();
   let resetTime: Date | null = null;
@@ -73,26 +87,16 @@ async function parseSessionFile(filePath: string): Promise<EventRecord | null> {
   }
 }
 
-async function getSessionFilesWithMtime(sessionPath: string): Promise<{ file: string; mtimeMs: number }[]> {
+async function getSessionFilesWithMtime(sessionRoots: string[]): Promise<{ file: string; mtimeMs: number }[]> {
   const sessionFiles: { file: string; mtimeMs: number }[] = [];
-  const currentDate = new Date();
 
-  for (let daysBack = 0; daysBack < 7; daysBack++) {
-    const searchDate = new Date(currentDate);
-    searchDate.setDate(currentDate.getDate() - daysBack);
-
-    const year = searchDate.getFullYear();
-    const month = String(searchDate.getMonth() + 1).padStart(2, '0');
-    const day = String(searchDate.getDate()).padStart(2, '0');
-
-    const datePath = path.join(sessionPath, String(year), month, day);
-
-    if (!fs.existsSync(datePath)) {
+  for (const rootPath of sessionRoots) {
+    if (!fs.existsSync(rootPath)) {
       continue;
     }
 
     try {
-      const pattern = path.join(datePath, 'rollout-*.jsonl').replace(/\\/g, '/');
+      const pattern = path.join(rootPath, '**', 'rollout-*.jsonl').replace(/\\/g, '/');
       const files = await glob(pattern, { nodir: true });
 
       for (const file of files) {
@@ -104,7 +108,7 @@ async function getSessionFilesWithMtime(sessionPath: string): Promise<{ file: st
         }
       }
     } catch (error) {
-      log(`Error collecting session files from ${datePath}: ${error}`, false);
+      log(`Error collecting session files from ${rootPath}: ${error}`, false);
     }
   }
 
@@ -114,9 +118,11 @@ async function getSessionFilesWithMtime(sessionPath: string): Promise<{ file: st
 
 async function findLatestTokenCountRecord(basePath?: string): Promise<{ file: string; record: EventRecord } | null> {
   const sessionPath = getSessionBasePath(basePath);
+  const sessionRoots = getSessionSearchRoots(sessionPath, Boolean(basePath));
+  const existingRoots = sessionRoots.filter(rootPath => fs.existsSync(rootPath));
 
-  if (!fs.existsSync(sessionPath)) {
-    log(`Session path does not exist: ${sessionPath}`, true);
+  if (existingRoots.length === 0) {
+    log(`Session paths do not exist: ${sessionRoots.join(', ')}`, true);
     return null;
   }
 
@@ -162,7 +168,7 @@ async function findLatestTokenCountRecord(basePath?: string): Promise<{ file: st
     }
   }
 
-  const sessionFiles = await getSessionFilesWithMtime(sessionPath);
+  const sessionFiles = await getSessionFilesWithMtime(sessionRoots);
 
   for (const { file } of sessionFiles) {
     if (attemptedFiles.has(file)) {
